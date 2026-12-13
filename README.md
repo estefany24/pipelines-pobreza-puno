@@ -88,13 +88,17 @@ Abrir el archivo `.qmd` de la carpeta `notebooks/` en Positron y ejecutarlo (o u
 
 ## Metodología
 
-1. Definición del problema y obtención de datos (ENAHO 2025).
-2. Limpieza, unión de módulos y filtro de Puno.
-3. Análisis exploratorio breve.
-4. Construcción del pipeline con una `recipe()` que incluye imputación, `step_normalize()` y `step_dummy()`, y que luego se une al modelo en un `workflow()`.
-5. Entrenamiento y evaluación con validación cruzada estratificada (`vfold_cv`).
-6. Comparación: preprocesamiento manual con fuga de datos frente a pipeline, y distintas configuraciones de pipeline.
-7. Interpretación de resultados.
+El análisis sigue, paso a paso, las diapositivas del curso *Preprocesamiento con pipelines*, aplicadas a hogares de Puno:
+
+1. **Datos reales con problemas:** faltantes, variables categóricas y escalas distintas.
+2. **Mecanismo de faltantes** (MCAR, MAR, MNAR) e imputación con **indicador de faltante** (`step_indicate_na`).
+3. **Pipeline tipo ColumnTransformer** con `recipe()`: rama numérica (mediana + estandarización) y rama categórica (moda + one-hot).
+4. **fit aprende, transform aplica:** `prep()` aprende solo con entrenamiento y `bake()` aplica.
+5. **Escalar mejora el KNN:** KNN con y sin estandarización, con validación cruzada de 5 pliegues y la receta reajustada en cada pliegue.
+6. **Búsqueda en todo el pipeline:** malla de umbral de categorías raras (receta) × número de vecinos *k* (modelo).
+7. **Comparación** con una regresión logística (`workflow()` + `fit_resamples()`).
+8. **Fuga de información:** preprocesar toda la base y *target encoding* con toda la base frente a hacerlo dentro del pipeline.
+9. **Evaluación final** del mejor pipeline, una sola vez, en el conjunto de prueba.
 
 ## Resultados
 
@@ -102,7 +106,7 @@ _Se completará al finalizar el análisis._
 
 ## Herramientas
 
-R, tidyverse, tidymodels (recipes, workflows, parsnip, rsample, tune, yardstick), ranger, here, Quarto, Positron.
+R, tidyverse, tidymodels (recipes, workflows, parsnip, rsample, yardstick), class (KNN), here, Quarto, Positron.
 
 ## Fuente
 
