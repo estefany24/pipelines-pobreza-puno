@@ -1,10 +1,10 @@
 # Preprocesamiento con pipelines: pobreza en hogares de Puno (ENAHO 2025)
 
 Proyecto del curso **Ciencia de Datos**: Ingeniería Estadística e Informática, Universidad Nacional del Altiplano de Puno (UNAP).
-**Tema (semana 3):** Preprocesamiento con pipelines
+**Tema:** Preprocesamiento con pipelines
 **Autora:** Lizbeth Estefany Caceres Tacora
 **Lenguaje / IDE:** R, Positron
-**Video:** _[enlace a YouTube]_
+**Video:** 
 
 ---
 
