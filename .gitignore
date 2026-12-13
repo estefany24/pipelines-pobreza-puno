@@ -1,0 +1,19 @@
+# Datos originales del INEI (pesados, se descargan del portal)
+data/raw/
+
+# R / Positron
+.Rhistory
+.RData
+.Rproj.user/
+.Ruserdata
+.positron/
+
+# Quarto (salidas temporales)
+/.quarto/
+*_files/
+*_cache/
+
+# Sistema
+.DS_Store
+Thumbs.db
+desktop.ini
