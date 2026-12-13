@@ -8,7 +8,7 @@ paquetes <- c(
   "tidyverse",   # dplyr, readr, stringr, ggplot2...
   "tidymodels",  # recipes, workflows, parsnip, rsample, tune, yardstick
   "ranger",      # motor de random forest
-  "vip",         # importancia de variables
+  "here",        # rutas relativas al proyecto
   "knitr"        # tablas en el reporte
 )
 
@@ -17,3 +17,4 @@ if (length(faltan) > 0) install.packages(faltan)
 
 invisible(lapply(paquetes, library, character.only = TRUE))
 cat("Paquetes listos:", paste(paquetes, collapse = ", "), "\n")
+

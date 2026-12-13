@@ -49,7 +49,7 @@ pipelines-pobreza-puno/
 ### 1. Clonar el repositorio
 
 ```bash
-git clone https://github.com/TU_USUARIO/pipelines-pobreza-puno.git
+git clone https://github.com/estefany24/pipelines-pobreza-puno.git
 ```
 
 Abrir la carpeta en **Positron** (*File → Open Folder*).
@@ -102,7 +102,7 @@ _Se completará al finalizar el análisis._
 
 ## Herramientas
 
-R, tidyverse, tidymodels (recipes, workflows, parsnip, rsample, tune, yardstick), ranger, vip, Quarto, Positron.
+R, tidyverse, tidymodels (recipes, workflows, parsnip, rsample, tune, yardstick), ranger, here, Quarto, Positron.
 
 ## Fuente
 
