@@ -1,0 +1,517 @@
+---
+title: "Preprocesamiento con pipelines en R"
+subtitle: "Predicción de pobreza en hogares de Puno con datos de la ENAHO 2025"
+author: "Lizbeth Estefany Caceres Tacora"
+date: today
+lang: es
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    number-sections: true
+    code-fold: false
+    embed-resources: true
+    theme: cosmo
+execute:
+  warning: false
+  message: false
+---
+
+# Configuración
+
+```{r}
+#| label: setup
+library(tidyverse)
+library(tidymodels)   # recipes, workflows, parsnip, rsample, tune, yardstick
+library(here)         # rutas desde la raíz del proyecto
+
+tidymodels_prefer()
+theme_set(theme_minimal(base_size = 12))
+set.seed(2025)
+
+dir.create(here("results"), showWarnings = FALSE)
+```
+
+# Datos
+
+La base sale de `R/01_preparar_datos.R`. Une los módulos 01, 03 y 34 de la **ENAHO 2025** y se queda solo con los hogares del **departamento de Puno**. Cada fila es un hogar.
+
+```{r}
+#| label: datos
+datos_crudos <- read_csv(here("data", "processed", "enaho_puno_2025.csv"),
+                         show_col_types = FALSE)
+dim(datos_crudos)
+```
+
+## Etiquetas de los códigos del INEI
+
+Las variables categóricas de la ENAHO vienen como **códigos numéricos**: por ejemplo, piso = 6 significa "tierra". Las convertimos en factores con sus etiquetas tomadas del *Diccionario de datos ENAHO 2025*.
+
+```{r}
+#| label: etiquetas
+etiquetar <- function(x, codigos, etiquetas) {
+  factor(x, levels = codigos, labels = etiquetas)
+}
+
+datos <- datos_crudos |>
+  mutate(
+    pobre = factor(if_else(pobre == 1, "Pobre", "No pobre"),
+                   levels = c("Pobre", "No pobre")),          # "Pobre" = clase de interés
+    tipo_vivienda = etiquetar(tipo_vivienda, 1:8,
+      c("Casa independiente", "Departamento", "Quinta", "Casa de vecindad",
+        "Choza o cabaña", "Improvisada", "Local no habitacional", "Otro")),
+    material_paredes = etiquetar(material_paredes, 1:9,
+      c("Ladrillo/cemento", "Piedra con cal", "Adobe", "Tapia", "Quincha",
+        "Piedra con barro", "Madera", "Triplay/calamina", "Otro")),
+    material_piso = etiquetar(material_piso, 1:7,
+      c("Parquet", "Láminas/vinílico", "Losetas", "Madera", "Cemento",
+        "Tierra", "Otro")),
+    material_techo = etiquetar(material_techo, 1:8,
+      c("Concreto", "Madera", "Tejas", "Calamina", "Caña con barro",
+        "Triplay/estera", "Paja", "Otro")),
+    fuente_agua = etiquetar(fuente_agua, 1:8,
+      c("Red pública dentro", "Red pública fuera", "Pilón público",
+        "Camión cisterna", "Pozo", "Manantial", "Otra", "Río/lago")),
+    desague = etiquetar(desague, c(1:7, 9),
+      c("Red pública dentro", "Red pública fuera", "Letrina",
+        "Pozo séptico", "Pozo ciego", "Río/acequia", "Otro", "Campo abierto")),
+    combustible_cocina = etiquetar(combustible_cocina, c(1, 2, 3, 5, 6, 7, 8, 9),
+      c("Electricidad", "Gas GLP", "Gas natural", "Carbón", "Leña", "Otro",
+        "No cocinan", "Cód. 9 (no documentado)")),
+    sexo_jefe     = etiquetar(sexo_jefe, 1:2, c("Hombre", "Mujer")),
+    electricidad  = etiquetar(electricidad, 0:1, c("No", "Sí")),
+    telefono_fijo = etiquetar(telefono_fijo, 0:1, c("No", "Sí")),
+    celular       = etiquetar(celular, 0:1, c("No", "Sí")),
+    internet      = etiquetar(internet, 0:1, c("No", "Sí")),
+    area          = factor(area),
+    provincia     = etiquetar(provincia, 2101:2113,
+      c("Puno", "Azángaro", "Carabaya", "Chucuito", "El Collao", "Huancané",
+        "Lampa", "Melgar", "Moho", "San Antonio de Putina", "San Román",
+        "Sandia", "Yunguyo"))
+    # educ_jefe se mantiene numérica: es un nivel ordenado (1 = sin nivel ... 11 = posgrado)
+  )
+
+glimpse(datos)
+```
+
+# Exploración breve
+
+## Variable objetivo
+
+```{r}
+#| label: eda-objetivo
+#| fig-height: 3.5
+datos |>
+  count(area, pobre) |>
+  group_by(area) |>
+  mutate(pct = n / sum(n)) |>
+  ggplot(aes(area, pct, fill = pobre)) +
+  geom_col(width = 0.6) +
+  geom_text(aes(label = scales::percent(pct, accuracy = 0.1)),
+            position = position_stack(vjust = 0.5), color = "white") +
+  scale_y_continuous(labels = scales::percent) +
+  scale_fill_manual(values = c("Pobre" = "#C0392B", "No pobre" = "#2E86C1")) +
+  labs(title = "Pobreza monetaria en hogares de Puno, ENAHO 2025",
+       x = NULL, y = "% de hogares", fill = NULL)
+```
+
+## ¿Por qué hace falta preprocesar?
+
+```{r}
+#| label: eda-problemas
+predictoras <- datos |> select(-c(conglome, vivienda, hogar, ubigeo, factor07, pobre))
+
+tibble(
+  variable   = names(predictoras),
+  tipo       = map_chr(predictoras, ~ if (is.factor(.x)) "categórica" else "numérica"),
+  categorias = map_int(predictoras, ~ if (is.factor(.x)) nlevels(droplevels(.x)) else NA_integer_),
+  faltantes  = map_int(predictoras, ~ sum(is.na(.x)))
+) |>
+  arrange(tipo, desc(categorias)) |>
+  knitr::kable()
+```
+
+Hay **tres problemas** que el pipeline debe resolver:
+
+1. **Variables categóricas con códigos.** Un modelo no puede usar "piso = 6" como si fuera una cantidad. Hay que convertir cada categoría en una columna 0/1 (*dummies*).
+2. **Categorías raras.** Algunas tienen muy pocos hogares (p. ej. "Quincha" o "Gas natural") y conviene agruparlas.
+3. **Escalas distintas y datos faltantes.** La edad va de 18 a 94 y el número de miembros de 1 a 10. Además hay valores faltantes que se deben imputar.
+4. **Información repetida.** Por ejemplo, los 83 hogares con agua de red pública *fuera* de la vivienda son todos "casa de vecindad". Si dos columnas dicen lo mismo, el modelo se vuelve inestable.
+
+# División entrenamiento / prueba
+
+Antes de cualquier preprocesamiento se separan los datos. Lo que "aprende" el preprocesamiento (medianas, categorías, medias y desviaciones) debe salir **solo de entrenamiento**.
+
+```{r}
+#| label: split
+division <- initial_split(datos, prop = 0.75, strata = pobre)
+entrenamiento <- training(division)
+prueba        <- testing(division)
+
+pliegues <- vfold_cv(entrenamiento, v = 10, strata = pobre)
+
+c(entrenamiento = nrow(entrenamiento), prueba = nrow(prueba))
+```
+
+# El pipeline: `recipe()` + `workflow()`
+
+En **tidymodels**, el pipeline se construye en dos partes:
+
+- **`recipe()`**: la receta de preprocesamiento, es decir, la lista ordenada de pasos.
+- **`workflow()`**: une la receta con el modelo en un solo objeto que se entrena y se usa para predecir.
+
+## La receta paso a paso
+
+```{r}
+#| label: receta
+receta <- recipe(pobre ~ ., data = entrenamiento) |>
+  # 1. Variables que identifican al hogar: no son predictoras
+  update_role(conglome, vivienda, hogar, ubigeo, factor07, new_role = "id") |>
+  # 2. Imputar faltantes
+  step_impute_mode(all_nominal_predictors()) |>
+  step_impute_median(all_numeric_predictors()) |>
+  # 3. Agrupar categorías con menos del 3 % de hogares
+  step_other(all_nominal_predictors(), threshold = 0.03, other = "Otras") |>
+  # 4. Categóricas -> variables dummy (0/1)
+  step_dummy(all_nominal_predictors()) |>
+  # 5. Quitar columnas casi constantes (sin información)
+  step_nzv(all_predictors()) |>
+  # 6. Quitar columnas redundantes (correlación > 0.9 con otra)
+  step_corr(all_numeric_predictors(), threshold = 0.9) |>
+  # 7. Estandarizar: media 0, desviación 1
+  step_normalize(all_numeric_predictors())
+
+receta
+```
+
+## ¿Qué hace la receta con los datos?
+
+`prep()` **aprende** los parámetros usando solo entrenamiento y `bake()` los **aplica**.
+
+```{r}
+#| label: prep-bake
+receta_entrenada <- prep(receta, training = entrenamiento)
+
+datos_transformados <- bake(receta_entrenada, new_data = NULL)
+
+cat("Antes:  ", ncol(entrenamiento), "columnas\n")
+cat("Después:", ncol(datos_transformados), "columnas\n\n")
+
+datos_transformados |> select(1:8) |> head() |> knitr::kable(digits = 2)
+```
+
+```{r}
+#| label: tidy-receta
+# Ejemplo de lo aprendido: medias y desviaciones usadas en la estandarización
+tidy(receta_entrenada, number = 7) |>
+  filter(terms %in% c("edad_jefe", "n_miembros", "educ_jefe")) |>
+  knitr::kable(digits = 2)
+```
+
+## Unir receta + modelo en un workflow
+
+```{r}
+#| label: workflow
+modelo_logistico <- logistic_reg() |> set_engine("glm")
+
+flujo_logistico <- workflow() |>
+  add_recipe(receta) |>
+  add_model(modelo_logistico)
+
+flujo_logistico
+```
+
+## Evaluación con validación cruzada
+
+En cada uno de los 10 pliegues, el workflow **vuelve a entrenar la receta** con los datos de ese pliegue y la aplica al pliegue de validación. Así nunca se usa información de los datos con los que se evalúa.
+
+```{r}
+#| label: cv-logistico
+metricas <- metric_set(roc_auc, accuracy, sensitivity, specificity)
+
+cv_logistico <- fit_resamples(
+  flujo_logistico,
+  resamples = pliegues,
+  metrics   = metricas,
+  control   = control_resamples(save_pred = TRUE)
+)
+
+collect_metrics(cv_logistico) |> knitr::kable(digits = 3)
+```
+
+# Comparación 1: distintos pipelines
+
+Comparamos tres pipelines con los mismos pliegues:
+
+| Pipeline | Preprocesamiento | Modelo |
+|---|---|---|
+| **P1: Mínimo** | Solo imputación. Los códigos se usan como números | Regresión logística |
+| **P2: Completo** | Imputación + agrupar raras + dummies + normalizar | Regresión logística |
+| **P3: Completo + RF** | La **misma receta** de P2 | Random forest |
+
+```{r}
+#| label: comparacion-pipelines
+# P1: receta mínima. step_integer convierte cada categoría en su código (1, 2, 3...)
+receta_minima <- recipe(pobre ~ ., data = entrenamiento) |>
+  update_role(conglome, vivienda, hogar, ubigeo, factor07, new_role = "id") |>
+  step_impute_mode(all_nominal_predictors()) |>
+  step_impute_median(all_numeric_predictors()) |>
+  step_integer(all_nominal_predictors())
+
+flujo_p1 <- workflow() |> add_recipe(receta_minima) |> add_model(modelo_logistico)
+
+# P3: la misma receta completa, solo cambia el modelo
+modelo_rf <- rand_forest(trees = 500) |>
+  set_engine("ranger", importance = "impurity") |>
+  set_mode("classification")
+
+flujo_p3 <- workflow() |> add_recipe(receta) |> add_model(modelo_rf)
+
+cv_p1 <- fit_resamples(flujo_p1, pliegues, metrics = metricas)
+cv_p3 <- fit_resamples(flujo_p3, pliegues, metrics = metricas)
+
+resultados_cv <- bind_rows(
+  collect_metrics(cv_p1)        |> mutate(pipeline = "P1: Mínimo"),
+  collect_metrics(cv_logistico) |> mutate(pipeline = "P2: Completo"),
+  collect_metrics(cv_p3)        |> mutate(pipeline = "P3: Completo + RF")
+)
+
+resultados_cv |>
+  select(pipeline, .metric, mean, std_err) |>
+  pivot_wider(names_from = .metric, values_from = c(mean, std_err)) |>
+  select(pipeline, starts_with("mean")) |>
+  rename_with(~ str_remove(.x, "mean_")) |>
+  knitr::kable(digits = 3)
+```
+
+```{r}
+#| label: grafico-comparacion
+#| fig-height: 3.5
+auc_por_pliegue <- bind_rows(
+  collect_metrics(cv_p1, summarize = FALSE)        |> mutate(pipeline = "P1: Mínimo"),
+  collect_metrics(cv_logistico, summarize = FALSE) |> mutate(pipeline = "P2: Completo"),
+  collect_metrics(cv_p3, summarize = FALSE)        |> mutate(pipeline = "P3: Completo + RF")
+) |>
+  filter(.metric == "roc_auc")
+
+g_comp <- ggplot(auc_por_pliegue, aes(pipeline, .estimate, color = pipeline)) +
+  geom_boxplot(outlier.shape = NA, width = 0.5) +
+  geom_jitter(width = 0.1, size = 2, alpha = 0.7) +
+  stat_summary(fun = mean, geom = "point", shape = 18, size = 4, color = "black") +
+  scale_color_manual(values = c("#7F8C8D", "#2E86C1", "#27AE60"), guide = "none") +
+  labs(title = "AUC en los 10 pliegues de validación cruzada",
+       subtitle = "El rombo negro es el promedio", x = NULL, y = "ROC AUC")
+g_comp
+ggsave(here("results", "comparacion_pipelines.png"), g_comp, width = 7, height = 4, dpi = 150, bg = "white")
+```
+
+# Comparación 2: fuga de datos (sin pipeline vs con pipeline)
+
+## Caso 1: preprocesar todo antes de dividir
+
+Un error común es preprocesar **toda la base** (entrenamiento + prueba) y recién después separar y evaluar. Así la imputación, el agrupamiento de categorías y la normalización "ven" los datos de prueba.
+
+```{r}
+#| label: fuga-preprocesamiento
+# SIN PIPELINE (incorrecto): la receta se entrena con TODOS los datos
+receta_toda_la_base <- prep(receta, training = datos)
+datos_con_fuga      <- bake(receta_toda_la_base, new_data = datos)
+
+entrenamiento_fuga <- datos_con_fuga[division$in_id, ]
+prueba_fuga        <- datos_con_fuga[-division$in_id, ]
+
+ajuste_fuga <- logistic_reg() |> set_engine("glm") |>
+  fit(pobre ~ . - conglome - vivienda - hogar - ubigeo - factor07,
+      data = entrenamiento_fuga)
+
+auc_fuga <- predict(ajuste_fuga, prueba_fuga, type = "prob") |>
+  bind_cols(prueba_fuga |> select(pobre)) |>
+  roc_auc(pobre, .pred_Pobre)
+
+# CON PIPELINE (correcto): la receta se entrena solo con entrenamiento
+ajuste_pipeline <- fit(flujo_logistico, data = entrenamiento)
+
+auc_pipeline <- predict(ajuste_pipeline, prueba, type = "prob") |>
+  bind_cols(prueba |> select(pobre)) |>
+  roc_auc(pobre, .pred_Pobre)
+
+tibble(
+  enfoque = c("Sin pipeline (preprocesa toda la base)", "Con pipeline"),
+  auc_prueba = c(auc_fuga$.estimate, auc_pipeline$.estimate)
+) |> knitr::kable(digits = 4)
+```
+
+Con pasos como imputar o normalizar, la diferencia es **pequeña** e incluso puede salir para cualquier lado. Esto pasa porque la mediana o la media cambian poco al incluir los datos de prueba. Aun así, el procedimiento es incorrecto: la evaluación ya no es honesta, porque el preprocesamiento conoció los datos de prueba. La fuga crece mucho cuando un paso del preprocesamiento usa la **variable objetivo**, como se ve en el caso 2.
+
+## Caso 2: un paso que usa la variable objetivo
+
+Supongamos que creamos una variable útil: la **tasa de pobreza del conglomerado** (el vecindario del hogar). Si la calculamos con **toda la base**, cada hogar "ve" su propia respuesta.
+
+```{r}
+#| label: fuga-objetivo
+datos_num <- datos |> mutate(y = as.integer(pobre == "Pobre"))
+
+# SIN PIPELINE (incorrecto): tasa calculada con TODA la base (incluye la prueba)
+tasa_toda_base <- datos_num |>
+  group_by(conglome) |>
+  summarise(tasa_conglome = mean(y), .groups = "drop")
+
+# CORRECTO: tasa calculada SOLO con entrenamiento. Un conglomerado nuevo recibe la tasa global
+tasa_global  <- mean(datos_num$y[division$in_id])
+tasa_entreno <- datos_num[division$in_id, ] |>
+  group_by(conglome) |>
+  summarise(tasa_conglome = mean(y), .groups = "drop")
+
+evaluar_con_tasa <- function(tabla_tasas) {
+  agregar <- function(df) df |>
+    left_join(tabla_tasas, by = "conglome") |>
+    mutate(tasa_conglome = replace_na(tasa_conglome, tasa_global))
+
+  # Misma receta completa (P2), ahora con la columna tasa_conglome incluida
+  receta_tasa <- recipe(pobre ~ ., data = agregar(entrenamiento)) |>
+    update_role(conglome, vivienda, hogar, ubigeo, factor07, new_role = "id") |>
+    step_impute_mode(all_nominal_predictors()) |>
+    step_impute_median(all_numeric_predictors()) |>
+    step_other(all_nominal_predictors(), threshold = 0.03, other = "Otras") |>
+    step_dummy(all_nominal_predictors()) |>
+    step_nzv(all_predictors()) |>
+    step_corr(all_numeric_predictors(), threshold = 0.9) |>
+    step_normalize(all_numeric_predictors())
+
+  flujo <- workflow() |> add_recipe(receta_tasa) |> add_model(modelo_logistico)
+
+  ajuste <- fit(flujo, data = agregar(entrenamiento))
+  predict(ajuste, agregar(prueba), type = "prob") |>
+    bind_cols(prueba |> select(pobre)) |>
+    roc_auc(pobre, .pred_Pobre) |>
+    pull(.estimate)
+}
+
+auc_fuga2 <- evaluar_con_tasa(tasa_toda_base)
+auc_ok2   <- evaluar_con_tasa(tasa_entreno)
+
+tibble(
+  enfoque = c("Sin pipeline: tasa con toda la base (FUGA)",
+              "Correcto: tasa solo con entrenamiento",
+              "Referencia: pipeline P2 sin la tasa"),
+  auc_prueba = c(auc_fuga2, auc_ok2, auc_pipeline$.estimate)
+) |> knitr::kable(digits = 3)
+```
+
+Con fuga, el AUC de prueba sale **inflado**: el modelo está usando la respuesta de los hogares de prueba. Cuando la tasa se calcula correctamente, el resultado vuelve a un valor realista. Esa es la regla que el pipeline garantiza: **todo lo que se aprende de los datos se aprende solo con entrenamiento.**
+
+# Modelo final
+
+Primero vemos si las diferencias de AUC entre pipelines son mayores que la variabilidad entre pliegues (el error estándar).
+
+```{r}
+#| label: diferencias-auc
+auc_resumen <- resultados_cv |>
+  filter(.metric == "roc_auc") |>
+  select(pipeline, auc = mean, error_estandar = std_err) |>
+  mutate(diferencia_vs_mejor = auc - max(auc))
+
+auc_resumen |> knitr::kable(digits = 3)
+```
+
+Si las diferencias son menores que un error estándar, los pipelines rinden **prácticamente igual**. En ese caso elegimos **P2 (receta completa + regresión logística)**, por tres razones:
+
+- trata las categorías como categorías y no como números,
+- es interpretable (cada coeficiente tiene un sentido),
+- su receta es la que se puede reutilizar con otros modelos.
+
+Lo evaluamos **una sola vez** en el conjunto de prueba con `last_fit()`.
+
+```{r}
+#| label: modelo-final
+pipeline_final <- "P2: Completo"
+flujo_final    <- flujo_logistico
+
+ajuste_final <- last_fit(flujo_final, split = division, metrics = metricas)
+
+collect_metrics(ajuste_final) |> knitr::kable(digits = 3)
+```
+
+## Matriz de confusión
+
+```{r}
+#| label: matriz-confusion
+#| fig-height: 3.5
+predicciones <- collect_predictions(ajuste_final)
+
+g_conf <- conf_mat(predicciones, truth = pobre, estimate = .pred_class) |>
+  autoplot(type = "heatmap") +
+  scale_fill_gradient(low = "#EBF5FB", high = "#2E86C1") +
+  labs(title = "Matriz de confusión: conjunto de prueba")
+g_conf
+ggsave(here("results", "matriz_confusion.png"), g_conf, width = 5, height = 4, dpi = 150, bg = "white")
+```
+
+## Curva ROC
+
+```{r}
+#| label: curva-roc
+#| fig-height: 4
+g_roc <- predicciones |>
+  roc_curve(pobre, .pred_Pobre) |>
+  autoplot() +
+  labs(title = "Curva ROC: conjunto de prueba")
+g_roc
+ggsave(here("results", "curva_roc.png"), g_roc, width = 5, height = 4.5, dpi = 150, bg = "white")
+```
+
+## ¿Qué variables pesan más?
+
+Como la receta **normalizó** las variables, los coeficientes de la regresión logística se pueden comparar entre sí. Un coeficiente **positivo** aumenta la probabilidad de ser **pobre** y uno **negativo** la reduce.
+
+> En R, `glm` modela la probabilidad del **segundo** nivel del factor. Como el primer nivel es "Pobre", se invierte el signo para leerlo como "aumenta la probabilidad de ser pobre".
+
+```{r}
+#| label: importancia
+#| fig-height: 4.5
+coeficientes <- ajuste_final |>
+  extract_fit_parsnip() |>
+  tidy() |>
+  filter(term != "(Intercept)") |>
+  mutate(efecto_pobreza = -estimate,
+         direccion = if_else(efecto_pobreza > 0, "Aumenta pobreza", "Reduce pobreza")) |>
+  slice_max(abs(efecto_pobreza), n = 12)
+
+g_coef <- ggplot(coeficientes,
+                 aes(efecto_pobreza, fct_reorder(term, efecto_pobreza), fill = direccion)) +
+  geom_col() +
+  geom_vline(xintercept = 0, color = "grey40") +
+  scale_fill_manual(values = c("Aumenta pobreza" = "#C0392B", "Reduce pobreza" = "#2E86C1")) +
+  labs(title = "Variables con mayor efecto (coeficientes estandarizados)",
+       x = "Efecto sobre la probabilidad de ser pobre (log-odds)", y = NULL, fill = NULL)
+g_coef
+ggsave(here("results", "importancia_variables.png"), g_coef, width = 8, height = 4.5, dpi = 150, bg = "white")
+
+coeficientes |>
+  transmute(variable = term, efecto = efecto_pobreza, p_valor = p.value) |>
+  knitr::kable(digits = 3)
+```
+
+# Conclusiones
+
+```{r}
+#| label: resumen-final
+#| echo: false
+m <- collect_metrics(ajuste_final)
+auc_f  <- m$.estimate[m$.metric == "roc_auc"]
+acc_f  <- m$.estimate[m$.metric == "accuracy"]
+sens_f <- m$.estimate[m$.metric == "sensitivity"]
+espe_f <- m$.estimate[m$.metric == "specificity"]
+rango_auc <- range(auc_resumen$auc)
+max_se    <- max(auc_resumen$error_estandar)
+```
+
+1. **El pipeline ordena el preprocesamiento.** Imputar, agrupar categorías raras, crear dummies, quitar columnas sin información o redundantes y normalizar quedan en una sola receta. Esa receta se aplica igual en entrenamiento, en cada pliegue de validación y en prueba.
+
+2. **Los tres pipelines rinden parecido.** En validación cruzada, el AUC fue de **`r round(rango_auc[1], 3)`** a **`r round(rango_auc[2], 3)`**. Las diferencias son menores que la variabilidad entre pliegues (error estándar de hasta `r round(max_se, 3)`). Que P1 (códigos como números) no salga peor tiene una explicación: muchos códigos del INEI están **ordenados** de mejor a peor condición (piso: parquet → tierra; agua: red pública → río). Aun así, P2 es la forma correcta y la más fácil de interpretar.
+
+3. **La misma receta sirve para distintos modelos.** P3 reutiliza la receta de P2 y solo cambia el algoritmo, sin repetir el preprocesamiento.
+
+4. **El pipeline evita la fuga de datos.** Cuando un paso usa la variable objetivo con toda la base, el AUC de prueba sube artificialmente a **`r round(auc_fuga2, 3)`**. Calculado correctamente, es **`r round(auc_ok2, 3)`**. El pipeline garantiza que todo se aprende solo con entrenamiento.
+
+5. **Resultado final (P2 en prueba).** AUC de **`r round(auc_f, 3)`**, exactitud de **`r scales::percent(acc_f, 0.1)`**, sensibilidad de **`r scales::percent(sens_f, 0.1)`** (pobres detectados) y especificidad de **`r scales::percent(espe_f, 0.1)`** (no pobres detectados). El modelo identifica bien a los no pobres, pero se le escapan muchos hogares pobres. Para un uso real (p. ej. focalizar programas sociales) convendría bajar el umbral de decisión o agregar variables del hogar más detalladas.
