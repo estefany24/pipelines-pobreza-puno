@@ -4,7 +4,7 @@ Proyecto del curso **Ciencia de Datos**: Ingeniería Estadística e Informática
 **Tema:** Preprocesamiento con pipelines
 **Autora:** Lizbeth Estefany Caceres Tacora
 **Lenguaje / IDE:** R, Positron
-**Video:** 
+**Video:** [https://youtu.be/ZTvC_DASfIY](https://youtu.be/ZTvC_DASfIY)
 
 ---
 
